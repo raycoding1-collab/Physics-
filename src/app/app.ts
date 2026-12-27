@@ -13,7 +13,7 @@ const DAY_SECONDS = 240;
 
 export class App {
   readonly camera = new Camera();
-  readonly state: PanelState = { storm: 0, hour: 17.7, cycle: false, camera: 'orbit' };
+  readonly state: PanelState = { storm: 0, hour: 17.7, cycle: false, object: 'crate', camera: 'orbit' };
   readonly sim: Simulation;
   readonly renderer: Renderer;
   readonly panel: Panel;
@@ -35,7 +35,7 @@ export class App {
     this.renderer = new Renderer(gl, this.sim.terrain, this.sim.scenery, QUALITY[this.quality]);
     this.stats = new Stats(ui);
     this.panel = new Panel(ui, this.state, () => this.camera.setMode(this.state.camera));
-    attachInput(canvas, this.camera, () => {});
+    attachInput(canvas, this.camera, (x, y) => this.throwFrom(x, y));
   }
 
   start(): void {
@@ -48,6 +48,24 @@ export class App {
       this.stats.frame(now, dtMs, `${this.renderer.width}×${this.renderer.height}`);
     };
     requestAnimationFrame(loop);
+  }
+
+  /** Throws the chosen object at whatever is under a point of the window. */
+  throwFrom(px: number, py: number): void {
+    const c = this.canvas, v = this.camera.view(c.clientWidth / c.clientHeight);
+    const t = Math.tan(v.fovY / 2), sx = ((px / c.clientWidth) * 2 - 1) * t * v.aspect, sy = (1 - (py / c.clientHeight) * 2) * t;
+    const dir = {
+      x: v.forward.x + v.right.x * sx + v.up.x * sy,
+      y: v.forward.y + v.right.y * sx + v.up.y * sy,
+      z: v.forward.z + v.right.z * sx + v.up.z * sy,
+    };
+    const reach = 70, l = Math.hypot(dir.x, dir.y, dir.z);
+    const at = (d: number) => ({ x: v.pos.x + (dir.x / l) * d, y: v.pos.y + (dir.y / l) * d, z: v.pos.z + (dir.z / l) * d });
+    // Aimed at the sky or far away: a long throw in that direction.
+    const target = this.sim.pick(v.pos, dir, reach) ?? { ...at(38), y: 0 };
+    const from = at(1.6);
+    from.x += v.right.x * 0.35 - v.up.x * 0.3; from.y -= v.up.y * 0.3; from.z += v.right.z * 0.35 - v.up.z * 0.3;
+    this.sim.throwAt(this.state.object, from, target);
   }
 
   update(dt: number): void {
@@ -76,6 +94,7 @@ export class App {
     const weather = this.sim.drawWeather;
     this.renderer.render({
       view: this.camera.view(this.renderer.width / this.renderer.height), time: this.sim.drawTime, waves: this.sim.drawWaves, weather,
+      props: this.sim.props, alpha: this.sim.alpha,
       light: daylight(this.state.hour, weather.sunDim, weather.cloudDark),
     });
   }

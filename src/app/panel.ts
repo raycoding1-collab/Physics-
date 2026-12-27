@@ -1,9 +1,11 @@
+import type { ObjectKind } from '../sim/objects';
 import type { CameraMode } from './camera';
 
 export interface PanelState {
   storm: number;
   hour: number;
   cycle: boolean;
+  object: ObjectKind;
   camera: CameraMode;
 }
 
@@ -24,6 +26,7 @@ export class Panel {
     this.slider('storm', 'Storm', 0, 1, 0.001, () => stormName(state.storm), 'storm');
     this.slider('hour', 'Time of day', 0, 24, 0.01, () => clock(state.hour));
     this.check('cycle', 'Run day and night');
+    this.choice('object', 'Click or tap throws', [['crate', 'Crate'], ['ball', 'Ball'], ['plank', 'Plank'], ['steel', 'Steel']]);
     this.choice('camera', 'Camera', [['orbit', 'Orbit'], ['fly', 'Fly']]);
     this.sync();
   }
@@ -62,7 +65,7 @@ export class Panel {
     this.root.lastElementChild!.append(label);
   }
 
-  private choice<K extends 'camera'>(key: K, name: string, options: [PanelState[K], string][]): void {
+  private choice<K extends 'camera' | 'object'>(key: K, name: string, options: [PanelState[K], string][]): void {
     const row = this.row();
     row.innerHTML = `<div class="label" id="l-${key}">${name}</div><div class="seg" role="group" aria-labelledby="l-${key}"></div>`;
     const seg = row.querySelector('.seg')!;

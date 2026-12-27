@@ -1,4 +1,4 @@
-import { makeRng, noise2 } from '../sim/math';
+import { makeRng, noise2, type Vec3 } from '../sim/math';
 import type { Palm, Rock } from '../sim/scenery';
 import type { GL } from './gl';
 
@@ -220,4 +220,30 @@ export function buildRocks(b: MeshBuilder, rocks: Rock[]): void {
     b.sphere([r.x, r.y, r.z], r.r, r.r > 1.2 ? 3 : 2, (n) =>
       1 + 0.16 * noise2(n[0] * 1.6 + s, n[2] * 1.6 + n[1] * 1.3 - s) + 0.07 * noise2(n[0] * 4 - s, n[1] * 4 + n[2] * 3.1));
   }
+}
+
+/** Unit cube and unit sphere for thrown objects. Instances scale them to size. */
+export function buildUnit(b: MeshBuilder, mat: number, sphere: boolean): void {
+  b.mat = mat;
+  if (sphere) b.sphere([0, 0, 0], 1, 3);
+  else b.box(0, 0, 0, 1, 1, 1);
+}
+
+/** Collects instance data: position + wetness, quaternion, scale + seed. */
+export class Batch {
+  data = new Float32Array(16 * INSTANCE_FLOATS);
+  count = 0;
+  constructor(readonly mesh: Mesh) {}
+  begin(): void { this.count = 0; }
+  add(p: Vec3, q: { x: number; y: number; z: number; w: number }, s: Vec3, wet: number, seed: number): void {
+    const o = this.count++ * INSTANCE_FLOATS;
+    if (o + INSTANCE_FLOATS > this.data.length) {
+      const d = new Float32Array(this.data.length * 2);
+      d.set(this.data);
+      this.data = d;
+    }
+    this.data.set([p.x, p.y, p.z, wet, q.x, q.y, q.z, q.w, s.x, s.y, s.z, seed], o);
+  }
+  upload(): void { if (this.count) this.mesh.setInstances(this.data, this.count); }
+  draw(): void { this.mesh.draw(this.count); }
 }

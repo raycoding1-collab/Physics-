@@ -17,7 +17,7 @@ float shadowAt(vec3 pos, vec3 n) {
 vec3 ambientAt(vec3 n) {
   // Wide blur of the sky, tinted by light bounced off the sea when facing down.
   vec3 up = envSample(normalize(vec3(n.x, max(n.y, 0.0) + 0.6, n.z)), 6.0);
-  return mix(up * vec3(0.35, 0.42, 0.45), up, sat(n.y * 0.5 + 0.5));
+  return 1.45 * mix(up * vec3(0.42, 0.48, 0.5), up, sat(n.y * 0.5 + 0.5));
 }
 
 vec3 shade(vec3 albedo, float rough, float f0, vec3 n, vec3 pos, float shadow) {

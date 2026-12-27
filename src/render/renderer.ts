@@ -3,11 +3,12 @@ import type { Daylight } from '../sim/daylight';
 import type { Vec3 } from '../sim/math';
 import type { WeatherState } from '../sim/weather';
 import { NUM_WAVES, SHOAL_DEPTH, SHOAL_MIN, significantHeight, WIND_DIR, type WaveField } from '../sim/waves';
+import type { ObjectKind, Prop } from '../sim/objects';
 import type { Scenery } from '../sim/scenery';
 import type { Heightfield } from '../sim/terrain';
 import { hdrTexture, makeTexture, Program, shaderSource, Target, type Defines, type GL, type Tex, type Uniforms } from './gl';
 import { lookAt, multiply, ortho } from './mat4';
-import { buildPalms, buildRocks, MeshBuilder, type Mesh } from './mesh';
+import { Batch, buildPalms, buildRocks, buildUnit, MAT, MeshBuilder, type Mesh } from './mesh';
 import { OceanMesh } from './oceanMesh';
 import type { Quality } from './quality';
 import { Sky } from './sky';
@@ -21,9 +22,26 @@ export interface FrameInput {
   light: Daylight;
   waves: WaveField;
   weather: WeatherState;
+  props: readonly Prop[];
+  /** 0..1 between the last two physics steps. */
+  alpha: number;
 }
 
 const v3 = (v: Vec3) => [v.x, v.y, v.z];
+
+interface Quat { x: number; y: number; z: number; w: number }
+
+/** Position and rotation between the previous and the current physics step. */
+function blendPose(b: { p: Vec3; prevP: Vec3; q: Quat; prevQ: Quat }, t: number, p: Vec3, q: Quat): void {
+  p.x = b.prevP.x + (b.p.x - b.prevP.x) * t;
+  p.y = b.prevP.y + (b.p.y - b.prevP.y) * t;
+  p.z = b.prevP.z + (b.p.z - b.prevP.z) * t;
+  const a = b.prevQ, c = b.q, s = a.x * c.x + a.y * c.y + a.z * c.z + a.w * c.w < 0 ? -1 : 1;
+  q.x = a.x + (c.x * s - a.x) * t; q.y = a.y + (c.y * s - a.y) * t;
+  q.z = a.z + (c.z * s - a.z) * t; q.w = a.w + (c.w * s - a.w) * t;
+  const l = 1 / Math.hypot(q.x, q.y, q.z, q.w);
+  q.x *= l; q.y *= l; q.z *= l; q.w *= l;
+}
 
 export class Renderer {
   private readonly emptyVao: WebGLVertexArrayObject;
@@ -33,6 +51,7 @@ export class Renderer {
   private readonly heightTex: Tex;
   private readonly noiseTex: Tex;
   private readonly scenery: Mesh;
+  private readonly batches: Record<ObjectKind, Batch>;
   private scene!: Target;
   private ldr!: Target;
   private bloom: Target[] = [];
@@ -60,6 +79,8 @@ export class Renderer {
     buildPalms(b, scenery.palms);
     buildRocks(b, scenery.rocks);
     this.scenery = b.build(gl);
+    const unit = (mat: number, sphere: boolean) => { const m = new MeshBuilder(); buildUnit(m, mat, sphere); return new Batch(m.build(gl)); };
+    this.batches = { crate: unit(MAT.crate, false), plank: unit(MAT.plank, false), ball: unit(MAT.ball, true), steel: unit(MAT.steel, true) };
     this.noiseTex = this.bakeTile('noise2d', { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE });
     this.ripplesTex = this.bakeTile('ripples', { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT });
     for (const t of [this.ripplesTex, this.noiseTex]) this.sharpen(t);
@@ -172,6 +193,25 @@ export class Renderer {
     return multiply(ortho(half, half, -160, 160), basis);
   }
 
+  /** Places objects between their last two physics positions. */
+  private placeObjects(f: FrameInput): void {
+    const all = Object.values(this.batches);
+    all.forEach((b) => b.begin());
+    const t = f.alpha, p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }, s = { x: 0, y: 0, z: 0 };
+    for (const o of f.props) {
+      blendPose(o, t, p, q);
+      const h = o.shape.half, k = Math.max(o.life, 0.001);
+      s.x = h.x * k; s.y = h.y * k; s.z = h.z * k;
+      this.batches[o.kind].add(p, q, s, o.wet, o.seed);
+    }
+    all.forEach((b) => b.upload());
+  }
+
+  private drawObjects(): void {
+    this.scenery.draw();
+    for (const b of Object.values(this.batches)) b.draw();
+  }
+
   private drawTerrain(p: Program, ...u: Uniforms[]): void {
     p.use(...u, { uHeight: this.heightTex, uTerrainSize: this.terrain.size });
     this.gl.bindVertexArray(this.terrainVao);
@@ -181,6 +221,7 @@ export class Renderer {
   render(f: FrameInput): void {
     const gl = this.gl, v = f.view, w = f.weather;
     const shadowMat = this.shadowMatrix(f);
+    this.placeObjects(f);
     const common: Uniforms = {
       uViewProj: v.viewProj, uInvViewProj: v.invViewProj, uCamPos: v3(v.pos),
       uResolution: [this.width, this.height], uClip: [v.near, v.far], uTime: f.time,
@@ -212,7 +253,7 @@ export class Renderer {
     this.drawTerrain(this.program('terrainDepth', 'terrain', 'depth'), { uMat: shadowMat });
     gl.disable(gl.CULL_FACE);
     this.program('objectDepth', 'object', 'depth').use(common, { uMat: shadowMat });
-    this.scenery.draw();
+    this.drawObjects();
     gl.disable(gl.POLYGON_OFFSET_FILL);
 
     // Opaque scene.
@@ -220,7 +261,7 @@ export class Renderer {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     this.drawTerrain(this.program('terrain', 'terrain'), common, { uMat: v.viewProj });
     this.program('object', 'object').use(common, { uMat: v.viewProj });
-    this.scenery.draw();
+    this.drawObjects();
     gl.depthFunc(gl.LEQUAL);
     this.fullscreen(this.program('background'), common, this.sky.uniforms);
     gl.depthFunc(gl.LESS);
