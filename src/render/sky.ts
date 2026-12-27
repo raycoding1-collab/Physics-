@@ -24,6 +24,7 @@ export class Sky {
   pending = 0;
   private readonly pLut: Program;
   private pClouds!: Program;
+  private readonly cloudPrograms = new Map<number, Program>();
   private readonly pMerge: Program;
   get hazeTex(): Tex { return this.haze.color!; }
   /** Uniforms for shaders that include sky.glsl. */
@@ -67,7 +68,12 @@ export class Sky {
     const map = () => new Target(gl, hdrTexture(gl, q.cloudW, q.cloudH, { wrapS: gl.REPEAT }));
     this.maps = [map(), map()];
     this.trace = new Target(gl, hdrTexture(gl, q.cloudW / 4, q.cloudH / 4, { filter: gl.NEAREST }));
-    this.pClouds = new Program(gl, 'clouds', shaderSource('fullscreen.vert.glsl'), shaderSource('clouds.frag.glsl', { CLOUD_STEPS: q.cloudSteps }));
+    let p = this.cloudPrograms.get(q.cloudSteps);
+    if (!p) {
+      p = new Program(gl, 'clouds', shaderSource('fullscreen.vert.glsl'), shaderSource('clouds.frag.glsl', { CLOUD_STEPS: q.cloudSteps }));
+      this.cloudPrograms.set(q.cloudSteps, p);
+    }
+    this.pClouds = p;
     this.frame = 0;
   }
 

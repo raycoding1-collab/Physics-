@@ -9,6 +9,12 @@ function fail(text: string): void {
   message.hidden = false;
 }
 
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  fail('The graphics card was reset. The page reloads as soon as it is back. If nothing happens, reload it yourself.');
+});
+canvas.addEventListener('webglcontextrestored', () => location.reload());
+
 try {
   const app = new App(canvas, document.getElementById('ui')!);
   // Handle for tests and screenshots.

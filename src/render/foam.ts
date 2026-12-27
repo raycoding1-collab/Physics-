@@ -45,8 +45,8 @@ export class FoamMap {
 
   setResolution(res: number): void {
     if (res === this.res) return;
+    const old = this.maps, oldRes = this.res;
     this.res = res;
-    this.maps?.forEach((m) => m.dispose());
     const make = () => {
       const t = new Target(this.gl, hdrTexture(this.gl, res, res));
       t.bind();
@@ -55,6 +55,14 @@ export class FoamMap {
       return t;
     };
     this.maps = [make(), make()];
+    if (!old) return;
+    // Keep the foam that is already there.
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, old[0].fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.maps[0].fbo);
+    gl.blitFramebuffer(0, 0, oldRes, oldRes, 0, 0, res, res, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    old.forEach((m) => m.dispose());
   }
 
   private push(x: number, z: number, r: number, ring: number, foam: number, ripple: number): void {

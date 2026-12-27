@@ -1,8 +1,10 @@
+import { GpuTimer } from '../render/gpuTimer';
 import { QUALITY, type QualityName } from '../render/quality';
 import { Renderer } from '../render/renderer';
 import { daylight } from '../sim/daylight';
 import { clamp } from '../sim/math';
 import { Simulation } from '../sim/simulation';
+import { AutoQuality } from './autoQuality';
 import { Camera } from './camera';
 import { attachInput } from './input';
 import { Panel, type PanelState } from './panel';
@@ -13,12 +15,15 @@ const DAY_SECONDS = 240;
 
 export class App {
   readonly camera = new Camera();
-  readonly state: PanelState = { storm: 0, hour: 17.7, cycle: false, object: 'crate', camera: 'orbit' };
+  readonly state: PanelState = { storm: 0, hour: 17.7, cycle: false, object: 'crate', camera: 'orbit', quality: 'auto' };
   readonly sim: Simulation;
   readonly renderer: Renderer;
   readonly panel: Panel;
   private stats: Stats;
-  private quality: QualityName = 'high';
+  private readonly auto: AutoQuality;
+  private readonly timer: GpuTimer;
+  private quality: QualityName;
+  private scale = 1;
   private last = 0;
   private frameTime = 0;
   private readonly calmMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -31,23 +36,48 @@ export class App {
     this.state.storm = clamp(num('storm', 0), 0, 1);
     this.state.hour = clamp(num('hour', this.state.hour), 0, 24);
     const q = params.get('quality');
-    if (q && q in QUALITY) this.quality = q as QualityName;
+    if (q && q in QUALITY) this.state.quality = q as QualityName;
+    // Phones and tablets start lower and aim for 30 fps.
+    const phone = window.matchMedia('(pointer: coarse)').matches;
+    this.auto = new AutoQuality(phone ? 30 : 60, phone ? 2 : 5);
+    this.quality = this.wanted().quality;
+    this.scale = this.wanted().scale;
 
     this.sim = new Simulation(this.state.storm);
     this.renderer = new Renderer(gl, this.sim.terrain, this.sim.scenery, QUALITY[this.quality]);
+    this.timer = new GpuTimer(gl);
     this.stats = new Stats(ui);
-    this.panel = new Panel(ui, this.state, () => this.camera.setMode(this.state.camera));
+    this.panel = new Panel(ui, this.state, () => {
+      this.camera.setMode(this.state.camera);
+      this.applyQuality();
+    });
     attachInput(canvas, this.camera, (x, y) => this.throwFrom(x, y));
+  }
+
+  private wanted(): { quality: QualityName; scale: number } {
+    return this.state.quality === 'auto' ? this.auto.rung : { quality: this.state.quality, scale: 1 };
+  }
+
+  private applyQuality(): void {
+    const w = this.wanted();
+    this.scale = w.scale;
+    if (w.quality === this.quality) return;
+    this.quality = w.quality;
+    this.renderer.setQuality(QUALITY[w.quality]);
   }
 
   start(): void {
     const loop = (now: number) => {
+      if (this.renderer.gl.isContextLost()) return;
       requestAnimationFrame(loop);
       const dtMs = this.last ? now - this.last : 16;
       this.last = now;
       this.update(Math.min(dtMs / 1000, 0.1));
+      this.timer.begin();
       this.draw();
-      this.stats.frame(now, dtMs, `${this.renderer.width}×${this.renderer.height}`);
+      const gpuMs = this.timer.end();
+      if (this.state.quality === 'auto' && this.auto.frame(dtMs, gpuMs)) this.applyQuality();
+      this.stats.frame(now, dtMs, `${this.renderer.width}×${this.renderer.height} · ${this.quality}`);
     };
     requestAnimationFrame(loop);
   }
@@ -89,7 +119,7 @@ export class App {
     const c = this.canvas;
     const cssW = c.clientWidth || 1, cssH = c.clientHeight || 1;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const scale = Math.min(1, Math.sqrt(QUALITY[this.quality].maxPixels / (cssW * cssH * dpr * dpr)));
+    const scale = Math.min(1, Math.sqrt(QUALITY[this.quality].maxPixels / (cssW * cssH * dpr * dpr))) * this.scale;
     const w = Math.max(2, Math.round(cssW * dpr * scale)), h = Math.max(2, Math.round(cssH * dpr * scale));
     if (w !== this.renderer.width || h !== this.renderer.height) {
       c.width = w; c.height = h;
