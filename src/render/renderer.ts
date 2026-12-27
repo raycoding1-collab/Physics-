@@ -1,0 +1,227 @@
+import type { CameraView } from '../app/camera';
+import type { Vec3 } from '../sim/math';
+import type { Scenery } from '../sim/scenery';
+import type { Heightfield } from '../sim/terrain';
+import { hdrTexture, makeTexture, Program, shaderSource, Target, type GL, type Tex, type Uniforms } from './gl';
+import { lookAt, multiply, ortho } from './mat4';
+import { buildPalms, buildRocks, MeshBuilder, type Mesh } from './mesh';
+import type { Quality } from './quality';
+
+/** What the app hands over each frame. Plain data, no simulation objects. */
+export interface FrameInput {
+  view: CameraView;
+  time: number;
+  lightDir: Vec3;
+  lightColor: Vec3;
+  exposure: number;
+}
+
+const v3 = (v: Vec3) => [v.x, v.y, v.z];
+
+export class Renderer {
+  private readonly emptyVao: WebGLVertexArrayObject;
+  private programs = new Map<string, Program>();
+  private terrainVao!: WebGLVertexArrayObject;
+  private terrainCount = 0;
+  private readonly heightTex: Tex;
+  private readonly noiseTex: Tex;
+  private readonly scenery: Mesh;
+  private scene!: Target;
+  private ldr!: Target;
+  private bloom: Target[] = [];
+  private env!: Target;
+  private shadow!: Target;
+  private q!: Quality;
+  width = 0;
+  height = 0;
+
+  constructor(readonly gl: GL, private terrain: Heightfield, scenery: Scenery, quality: Quality) {
+    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) {
+      throw new Error('This device cannot render to half-float textures, which the ocean needs.');
+    }
+    gl.getExtension('OES_texture_float_linear');
+    this.emptyVao = gl.createVertexArray()!;
+    this.heightTex = makeTexture(gl, {
+      w: terrain.res, h: terrain.res, internal: gl.R32F, format: gl.RED, type: gl.FLOAT, data: terrain.data, filter: gl.NEAREST,
+    });
+    this.buildTerrain();
+    const b = new MeshBuilder();
+    buildPalms(b, scenery.palms);
+    buildRocks(b, scenery.rocks);
+    this.scenery = b.build(gl);
+    this.noiseTex = this.makeNoise();
+    this.setQuality(quality);
+  }
+
+  private program(name: string, vert = 'fullscreen', frag = name, defines: Record<string, number> = {}): Program {
+    let p = this.programs.get(name);
+    if (!p) {
+      p = new Program(this.gl, name, shaderSource(`${vert}.vert.glsl`, defines), shaderSource(`${frag}.frag.glsl`, defines));
+      this.programs.set(name, p);
+    }
+    return p;
+  }
+
+  /** Tileable noise, drawn once on the GPU. */
+  private makeNoise(): Tex {
+    const gl = this.gl;
+    const t = new Target(gl, makeTexture(gl, {
+      w: 512, h: 512, internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, mips: true, wrapS: gl.REPEAT, wrapT: gl.REPEAT,
+    }));
+    t.bind();
+    this.fullscreen(this.program('noise2d'));
+    gl.bindTexture(gl.TEXTURE_2D, t.color!.id);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.deleteFramebuffer(t.fbo);
+    return t.color!;
+  }
+
+  private buildTerrain(): void {
+    const gl = this.gl, n = this.terrain.res;
+    const pos = new Uint16Array(n * n * 2), idx = new Uint32Array((n - 1) * (n - 1) * 6);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { pos[(j * n + i) * 2] = i; pos[(j * n + i) * 2 + 1] = j; }
+    let k = 0;
+    for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
+      const a = j * n + i;
+      idx.set([a, a + n, a + 1, a + 1, a + n, a + n + 1], k);
+      k += 6;
+    }
+    this.terrainVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.terrainVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.UNSIGNED_SHORT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    this.terrainCount = idx.length;
+  }
+
+  setQuality(q: Quality): void {
+    const gl = this.gl;
+    this.q = q;
+    this.env?.dispose();
+    this.shadow?.dispose();
+    this.env = new Target(gl, hdrTexture(gl, 512, 256, { mips: true, wrapS: gl.REPEAT }));
+    this.shadow = new Target(gl, null, makeTexture(gl, {
+      w: q.shadow, h: q.shadow, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, compare: true,
+    }));
+    if (this.width) this.resize(this.width, this.height);
+  }
+
+  /** Size of the 3D image in pixels. The canvas scales it to the window. */
+  resize(w: number, h: number): void {
+    const gl = this.gl;
+    this.width = w; this.height = h;
+    [this.scene, this.ldr, ...this.bloom].forEach((t) => t?.dispose());
+    const depth = () => makeTexture(gl, { w, h, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, filter: gl.NEAREST });
+    this.scene = new Target(gl, hdrTexture(gl, w, h), depth());
+    this.ldr = new Target(gl, makeTexture(gl, { w, h, internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE }));
+    this.bloom = [];
+    for (let i = 1; i <= this.q.bloom; i++) this.bloom.push(new Target(gl, hdrTexture(gl, Math.max(2, w >> i), Math.max(2, h >> i))));
+  }
+
+  private fullscreen(p: Program, ...u: Uniforms[]): void {
+    p.use(...u);
+    this.gl.bindVertexArray(this.emptyVao);
+    this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+  }
+
+  private shadowMatrix(f: FrameInput): Float32Array {
+    // Cover the area in front of the camera, snapped to whole texels so shadows do not crawl.
+    const half = 75, v = f.view;
+    const ahead = Math.min(45, 10 + Math.max(v.pos.y, 0));
+    const c = { x: v.pos.x + v.forward.x * ahead, y: 2, z: v.pos.z + v.forward.z * ahead };
+    const l = f.lightDir;
+    const up = Math.abs(l.y) > 0.99 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+    const basis = lookAt(l, { x: 0, y: 0, z: 0 }, up);
+    const lx = basis[0]! * c.x + basis[4]! * c.y + basis[8]! * c.z;
+    const ly = basis[1]! * c.x + basis[5]! * c.y + basis[9]! * c.z;
+    const lz = basis[2]! * c.x + basis[6]! * c.y + basis[10]! * c.z;
+    const texel = (2 * half) / this.q.shadow;
+    basis[12] = -Math.round(lx / texel) * texel;
+    basis[13] = -Math.round(ly / texel) * texel;
+    basis[14] = -lz;
+    return multiply(ortho(half, half, -160, 160), basis);
+  }
+
+  private drawTerrain(p: Program, ...u: Uniforms[]): void {
+    p.use(...u, { uHeight: this.heightTex, uTerrainSize: this.terrain.size });
+    this.gl.bindVertexArray(this.terrainVao);
+    this.gl.drawElements(this.gl.TRIANGLES, this.terrainCount, this.gl.UNSIGNED_INT, 0);
+  }
+
+  render(f: FrameInput): void {
+    const gl = this.gl, v = f.view;
+    const shadowMat = this.shadowMatrix(f);
+    const common: Uniforms = {
+      uViewProj: v.viewProj, uInvViewProj: v.invViewProj, uCamPos: v3(v.pos),
+      uResolution: [this.width, this.height], uClip: [v.near, v.far], uTime: f.time,
+      uLightDir: v3(f.lightDir), uLightColor: v3(f.lightColor),
+      uEnvMap: this.env.color!, uFog: 0.0006, uWet: 0, uRain: 0, uWindDir: [0, 1], uWind: 3, uFlash: [0, 0, 0],
+      uSway: f.time * 1.3, uLamp: 0, uNoise: this.noiseTex,
+      uShadowMap: this.shadow.depth!, uShadowMat: shadowMat, uWaterLine: 0.15,
+    };
+
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+
+    // Sky map for reflections, ambient light and fog.
+    this.env.bind();
+    this.fullscreen(this.program('env'), common);
+    gl.bindTexture(gl.TEXTURE_2D, this.env.color!.id);
+    gl.generateMipmap(gl.TEXTURE_2D);
+
+    // Shadows.
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.depthMask(true);
+    this.shadow.bind();
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.5, 2);
+    this.drawTerrain(this.program('terrainDepth', 'terrain', 'depth'), { uMat: shadowMat });
+    gl.disable(gl.CULL_FACE);
+    this.program('objectDepth', 'object', 'depth').use(common, { uMat: shadowMat });
+    this.scenery.draw();
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+
+    // Opaque scene.
+    this.scene.bind();
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    this.drawTerrain(this.program('terrain', 'terrain'), common, { uMat: v.viewProj });
+    this.program('object', 'object').use(common, { uMat: v.viewProj });
+    this.scenery.draw();
+    gl.depthFunc(gl.LEQUAL);
+    this.fullscreen(this.program('background'), common);
+    gl.depthFunc(gl.LESS);
+
+    this.post(this.scene.color!, f);
+  }
+
+  private post(image: Tex, f: FrameInput): void {
+    const gl = this.gl;
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    const blur = this.program('bloom');
+    let src = image;
+    for (const t of this.bloom) {
+      t.bind();
+      this.fullscreen(blur, { uImage: src, uUp: 0 });
+      src = t.color!;
+    }
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    for (let i = this.bloom.length - 2; i >= 0; i--) {
+      this.bloom[i]!.bind();
+      this.fullscreen(blur, { uImage: this.bloom[i + 1]!.color!, uUp: 1 });
+    }
+    gl.disable(gl.BLEND);
+    this.ldr.bind();
+    this.fullscreen(this.program('post'), { uScene: image, uBloom: this.bloom[0]!.color!, uExposure: f.exposure, uBloomAmount: 0.07, uTime: f.time });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    this.fullscreen(this.program('fxaa'), { uImage: this.ldr.color! });
+  }
+}
