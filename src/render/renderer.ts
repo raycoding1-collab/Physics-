@@ -1,19 +1,26 @@
 import type { CameraView } from '../app/camera';
 import type { Vec3 } from '../sim/math';
+import type { WeatherState } from '../sim/weather';
+import { NUM_WAVES, SHOAL_DEPTH, SHOAL_MIN, significantHeight, WIND_DIR, type WaveField } from '../sim/waves';
 import type { Scenery } from '../sim/scenery';
 import type { Heightfield } from '../sim/terrain';
-import { hdrTexture, makeTexture, Program, shaderSource, Target, type GL, type Tex, type Uniforms } from './gl';
+import { hdrTexture, makeTexture, Program, shaderSource, Target, type Defines, type GL, type Tex, type Uniforms } from './gl';
 import { lookAt, multiply, ortho } from './mat4';
 import { buildPalms, buildRocks, MeshBuilder, type Mesh } from './mesh';
+import { OceanMesh } from './oceanMesh';
 import type { Quality } from './quality';
 
-/** What the app hands over each frame. Plain data, no simulation objects. */
+export const WAVE_DEFINES = { NUM_WAVES, SHOAL_MIN, SHOAL_DEPTH: `${SHOAL_DEPTH}.0` };
+
+/** What the app hands over each frame. */
 export interface FrameInput {
   view: CameraView;
   time: number;
   lightDir: Vec3;
   lightColor: Vec3;
   exposure: number;
+  waves: WaveField;
+  weather: WeatherState;
 }
 
 const v3 = (v: Vec3) => [v.x, v.y, v.z];
@@ -29,6 +36,9 @@ export class Renderer {
   private scene!: Target;
   private ldr!: Target;
   private bloom: Target[] = [];
+  private water!: Target;
+  private ocean!: OceanMesh;
+  private readonly ripplesTex: Tex;
   private env!: Target;
   private shadow!: Target;
   private q!: Quality;
@@ -49,11 +59,13 @@ export class Renderer {
     buildPalms(b, scenery.palms);
     buildRocks(b, scenery.rocks);
     this.scenery = b.build(gl);
-    this.noiseTex = this.makeNoise();
+    this.noiseTex = this.bakeTile('noise2d', { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE });
+    this.ripplesTex = this.bakeTile('ripples', { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT });
+    for (const t of [this.ripplesTex, this.noiseTex]) this.sharpen(t);
     this.setQuality(quality);
   }
 
-  private program(name: string, vert = 'fullscreen', frag = name, defines: Record<string, number> = {}): Program {
+  private program(name: string, vert = 'fullscreen', frag = name, defines: Defines = {}): Program {
     let p = this.programs.get(name);
     if (!p) {
       p = new Program(this.gl, name, shaderSource(`${vert}.vert.glsl`, defines), shaderSource(`${frag}.frag.glsl`, defines));
@@ -62,18 +74,24 @@ export class Renderer {
     return p;
   }
 
-  /** Tileable noise, drawn once on the GPU. */
-  private makeNoise(): Tex {
+  /** Draws a repeating texture once on the GPU. */
+  private bakeTile(shader: string, format: { internal: number; format: number; type: number }): Tex {
     const gl = this.gl;
-    const t = new Target(gl, makeTexture(gl, {
-      w: 512, h: 512, internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, mips: true, wrapS: gl.REPEAT, wrapT: gl.REPEAT,
-    }));
+    const t = new Target(gl, makeTexture(gl, { w: 512, h: 512, ...format, mips: true, wrapS: gl.REPEAT, wrapT: gl.REPEAT }));
     t.bind();
-    this.fullscreen(this.program('noise2d'));
+    this.fullscreen(this.program(shader));
     gl.bindTexture(gl.TEXTURE_2D, t.color!.id);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.deleteFramebuffer(t.fbo);
     return t.color!;
+  }
+
+  /** Keeps textures crisp at shallow viewing angles. */
+  private sharpen(t: Tex): void {
+    const gl = this.gl, ext = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (!ext) return;
+    gl.bindTexture(t.target, t.id);
+    gl.texParameterf(t.target, ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number));
   }
 
   private buildTerrain(): void {
@@ -100,6 +118,10 @@ export class Renderer {
 
   setQuality(q: Quality): void {
     const gl = this.gl;
+    if (this.q?.oceanSegments !== q.oceanSegments) {
+      this.ocean?.dispose();
+      this.ocean = new OceanMesh(gl, q.oceanSegments);
+    }
     this.q = q;
     this.env?.dispose();
     this.shadow?.dispose();
@@ -114,9 +136,10 @@ export class Renderer {
   resize(w: number, h: number): void {
     const gl = this.gl;
     this.width = w; this.height = h;
-    [this.scene, this.ldr, ...this.bloom].forEach((t) => t?.dispose());
+    [this.scene, this.water, this.ldr, ...this.bloom].forEach((t) => t?.dispose());
     const depth = () => makeTexture(gl, { w, h, internal: gl.DEPTH_COMPONENT24, format: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, filter: gl.NEAREST });
     this.scene = new Target(gl, hdrTexture(gl, w, h), depth());
+    this.water = new Target(gl, hdrTexture(gl, w, h), depth());
     this.ldr = new Target(gl, makeTexture(gl, { w, h, internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE }));
     this.bloom = [];
     for (let i = 1; i <= this.q.bloom; i++) this.bloom.push(new Target(gl, hdrTexture(gl, Math.max(2, w >> i), Math.max(2, h >> i))));
@@ -153,15 +176,15 @@ export class Renderer {
   }
 
   render(f: FrameInput): void {
-    const gl = this.gl, v = f.view;
+    const gl = this.gl, v = f.view, w = f.weather;
     const shadowMat = this.shadowMatrix(f);
     const common: Uniforms = {
       uViewProj: v.viewProj, uInvViewProj: v.invViewProj, uCamPos: v3(v.pos),
       uResolution: [this.width, this.height], uClip: [v.near, v.far], uTime: f.time,
       uLightDir: v3(f.lightDir), uLightColor: v3(f.lightColor),
-      uEnvMap: this.env.color!, uFog: 0.0006, uWet: 0, uRain: 0, uWindDir: [0, 1], uWind: 3, uFlash: [0, 0, 0],
-      uSway: f.time * 1.3, uLamp: 0, uNoise: this.noiseTex,
-      uShadowMap: this.shadow.depth!, uShadowMat: shadowMat, uWaterLine: 0.15,
+      uEnvMap: this.env.color!, uFog: w.fog, uWet: w.wet, uRain: w.rain, uWindDir: [WIND_DIR.x, WIND_DIR.z], uWind: w.wind, uFlash: [0, 0, 0],
+      uSway: w.sway, uHeight: this.heightTex, uTerrainSize: this.terrain.size, uLamp: 0, uNoise: this.noiseTex,
+      uShadowMap: this.shadow.depth!, uShadowMat: shadowMat, uWaterLine: 0.12 + 0.75 * w.storm,
     };
 
     gl.disable(gl.BLEND);
@@ -197,7 +220,20 @@ export class Renderer {
     this.fullscreen(this.program('background'), common);
     gl.depthFunc(gl.LESS);
 
-    this.post(this.scene.color!, f);
+    // Water, on a copy so it can read what lies behind it.
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.scene.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.water.fbo);
+    gl.blitFramebuffer(0, 0, this.width, this.height, 0, 0, this.width, this.height, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    this.water.bind();
+    const ocean = this.program(`ocean${this.q.ssrSteps}`, 'ocean', 'ocean', { ...WAVE_DEFINES, SSR_STEPS: this.q.ssrSteps });
+    ocean.use(common, {
+      uWaveA: f.waves.uniformsA, uWaveB: f.waves.uniformsB, uSegments: this.ocean.segments, uRings: this.ocean.rings,
+      uSceneColor: this.scene.color!, uSceneDepth: this.scene.depth!, uRipples: this.ripplesTex, uView: v.view,
+      uDrift: w.drift, uStorm: w.storm, uFoamAmount: w.foam,
+    });
+    this.ocean.draw(v, significantHeight(w.storm) * 1.5);
+
+    this.post(this.water.color!, f);
   }
 
   private post(image: Tex, f: FrameInput): void {

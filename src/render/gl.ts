@@ -8,8 +8,10 @@ export type Uniforms = Record<string, UniformValue>;
 
 const sources = import.meta.glob('./shaders/*.glsl', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 
+export type Defines = Record<string, number | string>;
+
 /** Loads a shader by file name and expands `#include "file"` lines (each file once). */
-export function shaderSource(name: string, defines: Record<string, number> = {}): string {
+export function shaderSource(name: string, defines: Defines = {}): string {
   const seen = new Set<string>();
   const load = (file: string): string => {
     if (seen.has(file)) return '';

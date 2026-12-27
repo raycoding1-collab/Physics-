@@ -1,8 +1,7 @@
 import { QUALITY, type QualityName } from '../render/quality';
 import { Renderer } from '../render/renderer';
 import { clamp, normalize3 } from '../sim/math';
-import { makeScenery } from '../sim/scenery';
-import { makeIsland } from '../sim/terrain';
+import { Simulation } from '../sim/simulation';
 import { Camera } from './camera';
 import { attachInput } from './input';
 import { Panel, type PanelState } from './panel';
@@ -11,14 +10,12 @@ import { Stats } from './stats';
 export class App {
   readonly camera = new Camera();
   readonly state: PanelState = { storm: 0, hour: 17.6, camera: 'orbit' };
-  readonly terrain = makeIsland();
-  readonly scenery = makeScenery(this.terrain);
+  readonly sim: Simulation;
   readonly renderer: Renderer;
   readonly panel: Panel;
   private stats: Stats;
   private quality: QualityName = 'high';
   private last = 0;
-  private time = 0;
 
   constructor(private canvas: HTMLCanvasElement, ui: HTMLElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
@@ -30,7 +27,8 @@ export class App {
     const q = params.get('quality');
     if (q && q in QUALITY) this.quality = q as QualityName;
 
-    this.renderer = new Renderer(gl, this.terrain, this.scenery, QUALITY[this.quality]);
+    this.sim = new Simulation(this.state.storm);
+    this.renderer = new Renderer(gl, this.sim.terrain, this.sim.scenery, QUALITY[this.quality]);
     this.stats = new Stats(ui);
     this.panel = new Panel(ui, this.state, () => this.camera.setMode(this.state.camera));
     attachInput(canvas, this.camera, () => {});
@@ -49,8 +47,9 @@ export class App {
   }
 
   update(dt: number): void {
-    this.time += dt;
-    this.camera.update(dt, (x, z) => Math.max(this.terrain.heightAt(x, z), 0) + 0.7);
+    this.sim.weather.target = this.state.storm;
+    this.sim.advance(dt);
+    this.camera.update(dt, (x, z) => Math.max(this.sim.terrain.heightAt(x, z), this.sim.drawWaves.heightAt(x, z)) + 0.7);
   }
 
   draw(): void {
@@ -66,7 +65,7 @@ export class App {
     const a = ((this.state.hour - 6) / 12) * Math.PI;
     const sun = normalize3({ x: Math.sin(a) * 0.35, y: Math.sin(a) * 0.94, z: Math.cos(a) });
     this.renderer.render({
-      view: this.camera.view(w / h), time: this.time,
+      view: this.camera.view(w / h), time: this.sim.drawTime, waves: this.sim.drawWaves, weather: this.sim.drawWeather,
       lightDir: { ...sun, y: Math.max(sun.y, 0.03) }, lightColor: { x: 9, y: 5.4, z: 2.8 }, exposure: 0.8,
     });
   }
