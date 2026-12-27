@@ -39,6 +39,23 @@ float fbm(vec2 p) {
   return s / 0.9375;
 }
 
+// Slopes of the rings that raindrops make on a flat wet surface.
+vec2 rainRings(vec2 p, float rain, float dist) {
+  float fade = rain * (1.0 - smoothstep(14.0, 38.0, dist));
+  if (fade <= 0.0) return vec2(0.0);
+  vec2 s = vec2(0.0);
+  for (int l = 0; l < 3; l++) {
+    vec2 q = p * (1.9 + float(l) * 0.75) + float(l) * 17.3, i = floor(q);
+    float t0 = uTime * (1.35 + 0.2 * float(l)) + hash12(i + float(l) * 7.1), n = floor(t0), t = t0 - n;
+    vec2 r = hash22(i + n * 0.731 + 3.1);
+    vec2 d = fract(q) - (0.25 + 0.5 * r);
+    float len = length(d) + 1e-4, x = len - t * 0.42;
+    float on = smoothstep(0.0, 0.15, rain - hash12(i - n * 1.37) * 0.85);
+    s += d / len * sin(x * 44.0) * exp(-x * x * 260.0) * (1.0 - t) * (1.0 - t) * on;
+  }
+  return s * fade * 0.9;
+}
+
 // Sky dome mapping: u = azimuth, v = sqrt(elevation), so the horizon gets more pixels.
 vec2 domeUv(vec3 d) {
   float el = asin(clamp(d.y, 0.0, 1.0)) / (0.5 * PI);

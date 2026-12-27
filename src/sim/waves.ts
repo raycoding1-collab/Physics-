@@ -29,10 +29,15 @@ export interface WavePoint {
   vx: number; vy: number; vz: number;
   /** Surface normal. */
   nx: number; ny: number; nz: number;
+  /** How much the surface is bunched together, high on breaking crests. */
+  squeeze: number;
   /** Rest coordinates of the surface point. Pass back in to speed up the next lookup. */
   rx: number; rz: number;
 }
-export const wavePoint = (): WavePoint => ({ height: 0, vx: 0, vy: 0, vz: 0, nx: 0, ny: 1, nz: 0, rx: NaN, rz: NaN });
+export const wavePoint = (): WavePoint => ({ height: 0, vx: 0, vy: 0, vz: 0, nx: 0, ny: 1, nz: 0, squeeze: 0, rx: NaN, rz: NaN });
+
+/** Where the last evaluated particle is, and how its position changes with its rest position. */
+const E = { x: 0, z: 0, a: 1, b: 0, c: 1 };
 
 export class WaveField {
   time = 0;
@@ -118,36 +123,39 @@ export class WaveField {
     return out;
   }
 
-  private readonly tmp: Vec3 = { x: 0, y: 0, z: 0 };
-
-  /** Finds the surface directly above or below (x, z). Waves move water sideways, so this iterates. */
+  /**
+   * Finds the surface directly above or below (x, z). Waves move water sideways,
+   * so this searches for the particle that is there now.
+   */
   sample(x: number, z: number, out: WavePoint, tolerance = 0.002): WavePoint {
-    const p = this.tmp;
-    let rx = out.rx, rz = out.rz;
     // Start from the last answer when it is still close.
-    if (!(Math.abs(rx - x) < 12 && Math.abs(rz - z) < 12)) { rx = x; rz = z; }
-    for (let n = 0; n < 24; n++) {
-      this.displace(rx, rz, p);
-      const ex = x - p.x, ez = z - p.z;
-      rx += ex; rz += ez;
-      if (ex * ex + ez * ez < tolerance * tolerance) break;
+    if (!(Math.abs(out.rx - x) < 12 && Math.abs(out.rz - z) < 12)) { out.rx = x; out.rz = z; }
+    for (let n = 0; ; n++) {
+      this.evaluate(out.rx, out.rz, out);
+      const ex = x - E.x, ez = z - E.z;
+      if (ex * ex + ez * ez < tolerance * tolerance || n > 40) return out;
+      if (n < 4) {
+        // Newton step, usually exact enough after one or two.
+        const d = 1 / (E.a * E.c - E.b * E.b);
+        out.rx += (E.c * ex - E.b * ez) * d; out.rz += (E.a * ez - E.b * ex) * d;
+      } else {
+        // Slower, but certain to converge while the steepness limit holds.
+        out.rx += ex; out.rz += ez;
+      }
     }
-    out.rx = rx; out.rz = rz;
-    this.evaluate(rx, rz, out);
-    return out;
   }
 
   private evaluate(x0: number, z0: number, out: WavePoint): void {
-    let y = 0, vx = 0, vy = 0, vz = 0;
+    let x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0;
     let xx = 0, xz = 0, zz = 0, yx = 0, yz = 0;
     for (let i = 0; i < NUM_WAVES; i++) {
-      const kx = this.kx[i]!, kz = this.kz[i]!, a = this.amp[i]!, w = this.omega[i]!;
+      const kx = this.kx[i]!, kz = this.kz[i]!, a = this.amp[i]!, w = this.omega[i]!, h = (this.chop * a) / this.k[i]!;
       const th = kx * x0 + kz * z0 - this.phase[i]!;
-      const s = Math.sin(th), c = Math.cos(th), h = (this.chop * a) / this.k[i]!;
-      y += a * c;
-      vy += a * w * s; vx += h * kx * w * c; vz += h * kz * w * c;
+      const s = Math.sin(th), c = Math.cos(th), hx = h * kx, hz = h * kz;
+      x -= hx * s; z -= hz * s; y += a * c;
+      vy += a * w * s; vx += hx * w * c; vz += hz * w * c;
       yx -= a * kx * s; yz -= a * kz * s;
-      xx -= h * kx * kx * c; xz -= h * kx * kz * c; zz -= h * kz * kz * c;
+      xx -= hx * kx * c; xz -= hx * kz * c; zz -= hz * kz * c;
     }
     const f = this.shoal(x0, z0);
     out.height = y * f;
@@ -155,8 +163,10 @@ export class WaveField {
     // Normal = dP/dz0 x dP/dx0.
     const ax = 1 + xx * f, ay = yx * f, az = xz * f, bx = xz * f, by = yz * f, bz = 1 + zz * f;
     const nx = by * az - bz * ay, ny = bz * ax - bx * az, nz = bx * ay - by * ax;
-    const l = 1 / Math.hypot(nx, ny, nz);
+    const l = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
     out.nx = nx * l; out.ny = ny * l; out.nz = nz * l;
+    out.squeeze = 1 - ny;
+    E.x = x0 + x * f; E.z = z0 + z * f; E.a = ax; E.b = az; E.c = bz;
   }
 
   /** Surface height at (x, z). */

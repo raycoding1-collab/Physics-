@@ -82,6 +82,15 @@ export class Simulation {
       const dx = MOORING.x - b.p.x, dz = MOORING.z - b.p.z, d = Math.hypot(dx, dz), over = d - 0.8;
       if (over > 0) b.impulse(((dx / d) * over * 5000 - b.v.x * 900) * dt, 0, ((dz / d) * over * 5000 - b.v.z * 900) * dt, b.p.x, b.p.y, b.p.z);
     }
+    if (b === this.boat) {
+      // Bow or side slamming into a wave.
+      const slam = f.surface.vy - b.v.y, tip = b.toWorld({ x: 0, y: 0.1, z: hullZ(0.9) }, { x: 0, y: 0, z: 0 });
+      if (slam > 1.5 && f.rising > 0.12 && this.time - (this.lastSplash.get(b) ?? -9) > 1.2) {
+        this.lastSplash.set(b, this.time);
+        this.splashes.push({ x: tip.x, y: tip.y, z: tip.z, vx: b.v.x, vy: 0, vz: b.v.z, speed: 3 + slam * 2.5, size: 1.1 });
+      }
+      return;
+    }
     if (f.impact > 1.6 && this.time - (this.lastSplash.get(b) ?? -9) > (before < 0.04 ? 0.12 : 0.5)) {
       this.lastSplash.set(b, this.time);
       this.splashes.push({ x: b.c.x, y: f.surface.height, z: b.c.z, vx: b.v.x, vy: b.v.y, vz: b.v.z, speed: f.impact, size: Math.min(b.reach, 1.6) });

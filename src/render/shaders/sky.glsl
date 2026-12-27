@@ -5,6 +5,7 @@ uniform vec3 uSunDir;
 uniform vec3 uMoonDir;
 uniform vec2 uPower;
 uniform float uNight;
+uniform vec4 uStrike;         // direction of the latest lightning, brightness
 
 vec4 cloudAt(vec3 d) {
   // Soft 4-tap filter hides the map's pixels.
@@ -43,6 +44,10 @@ vec3 skyAndClouds(vec3 d, bool sharp) {
     c += disc * uLightColor * 45.0 * step(0.0, uSunDir.y + 0.02) * (1.0 - uNight);
   }
   c = c * cl.a + cl.rgb;
+  // Lightning lights the clouds from inside, brightest near the strike.
+  float near = max(dot(d, normalize(uStrike.xyz)), 0.0);
+  float body = (1.0 - cl.a) * (0.55 + 0.9 * vnoise(d.xz / (d.y + 0.25) * 2.2 + uStrike.xz * 9.0));
+  c += vec3(0.62, 0.74, 1.0) * uStrike.w * body * (0.22 + 2.6 * pow(near, 14.0) + 0.7 * pow(near, 3.0));
   // Mist along the horizon, coloured by the sky around it.
   float haze = 1.0 - exp(-uFog * 83.0 / (d.y + 0.006) * 0.4);
   return mix(c, fogColor(d), haze);

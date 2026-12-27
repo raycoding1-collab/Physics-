@@ -31,6 +31,8 @@ export class Floater {
   slip = 0;
   /** Downward speed into the water while entering it. */
   impact = 0;
+  /** Change of the submerged share, per second. */
+  rising = 0;
   /** Water surface at the body's centre. */
   readonly surface: WavePoint = wavePoint();
   private patch: WavePoint[] = [];
@@ -127,6 +129,7 @@ export class Floater {
     this.submerged = sub / this.volume;
     this.slip = slip;
     const entering = (this.submerged - before) / dt;
+    this.rising = entering;
     this.impact = entering > 1.5 ? Math.max(0, Math.hypot(b.v.x - s.vx, b.v.y - s.vy, b.v.z - s.vz)) : 0;
 
     // Wind on whatever is above the water.

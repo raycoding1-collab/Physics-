@@ -78,6 +78,9 @@ void main() {
   vec2 slope = (r1.xy * 0.5 + r2.xy * 0.5 + r3.xy * 0.55 + r4.xy * 0.45) * sqrt(mss * 0.5);
   float lost = (r1.z * 0.25 + r2.z * 0.25 + r3.z * 0.3 + r4.z * 0.2) * mss * 0.5 + wave.lost;
 
+  slope += rainRings(vPos.xz, uRain, dist);
+  lost += 0.004 * uRain * smoothstep(8.0, 40.0, dist);   // far rings just roughen the surface
+
   // Foam and rings around objects.
   vec2 muv = (vRest - uFoamArea.xy) / uFoamArea.z + 0.5, mpx = 1.0 / vec2(textureSize(uFoamMap, 0));
   vec4 local = vec4(0.0);

@@ -21,6 +21,7 @@ export class App {
   private quality: QualityName = 'high';
   private last = 0;
   private frameTime = 0;
+  private readonly calmMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   constructor(private canvas: HTMLCanvasElement, ui: HTMLElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
@@ -96,7 +97,7 @@ export class App {
     }
     const weather = this.sim.drawWeather;
     this.renderer.render({
-      view: this.camera.view(this.renderer.width / this.renderer.height), dt: this.frameTime, sim: this.sim,
+      view: this.camera.view(this.renderer.width / this.renderer.height), dt: this.frameTime, sim: this.sim, flashScale: this.calmMotion.matches ? 0.3 : 1,
       light: daylight(this.state.hour, weather.sunDim, weather.cloudDark),
     });
     this.frameTime = 0;

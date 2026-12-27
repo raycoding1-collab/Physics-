@@ -2,7 +2,7 @@ import type { CameraView } from '../app/camera';
 import type { Daylight } from '../sim/daylight';
 import type { Vec3 } from '../sim/math';
 import type { Body } from '../sim/physics/body';
-import { NUM_WAVES, SHOAL_DEPTH, SHOAL_MIN, significantHeight, WIND_DIR } from '../sim/waves';
+import { NUM_WAVES, SHOAL_DEPTH, SHOAL_MIN, significantHeight, WIND_DIR, wavePoint } from '../sim/waves';
 import type { Simulation } from '../sim/simulation';
 import type { Scenery } from '../sim/scenery';
 import type { Heightfield } from '../sim/terrain';
@@ -15,6 +15,7 @@ import { Batch, buildPalms, buildRocks, buildUnit, MAT, MeshBuilder, type Mesh }
 import { OceanMesh } from './oceanMesh';
 import type { Quality } from './quality';
 import { Sky } from './sky';
+import { StormFx } from './storm';
 
 export const WAVE_DEFINES = { NUM_WAVES, SHOAL_MIN, SHOAL_DEPTH: `${SHOAL_DEPTH}.0` };
 
@@ -25,6 +26,8 @@ export interface FrameInput {
   /** Real seconds since the last frame, for effects that only live on screen. */
   dt: number;
   sim: Simulation;
+  /** 1 normally, lower when the device asks for less motion. */
+  flashScale: number;
 }
 
 const v3 = (v: Vec3) => [v.x, v.y, v.z];
@@ -54,6 +57,7 @@ export class Renderer {
   private readonly batches: Record<'crate' | 'plank' | 'ball' | 'steel' | 'boat' | 'buoy' | 'rope', Batch>;
   private readonly foam: FoamMap;
   private readonly particles: Particles;
+  private readonly storm: StormFx;
   private lamp: [number, number, number] = [0, 0, 0];
   private scene!: Target;
   private ldr!: Target;
@@ -90,6 +94,7 @@ export class Renderer {
     };
     this.foam = new FoamMap(gl, (p, ...u) => this.fullscreen(p, ...u), quality.foamMap);
     this.particles = new Particles(gl);
+    this.storm = new StormFx(gl);
     this.noiseTex = this.bakeTile('noise2d', { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE });
     this.ripplesTex = this.bakeTile('ripples', { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT });
     for (const t of [this.ripplesTex, this.noiseTex]) this.sharpen(t);
@@ -185,6 +190,23 @@ export class Renderer {
     this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
   }
 
+  /** Wind tears spray off breaking crests near the camera. */
+  private crestSpray(f: FrameInput): void {
+    const w = f.sim.drawWeather;
+    if (w.foam < 0.15 || !f.dt) return;
+    const v = f.view, tries = Math.min(40, Math.round(700 * f.dt * w.foam)), p = this.probe;
+    for (let i = 0; i < tries; i++) {
+      const d = 5 + 60 * Math.random() ** 1.3, side = (Math.random() - 0.5) * 1.6 * d;
+      const x = v.pos.x + v.forward.x * d + v.right.x * side, z = v.pos.z + v.forward.z * d + v.right.z * side;
+      p.rx = NaN;
+      f.sim.drawWaves.sample(x, z, p, 0.05);
+      if (p.squeeze > 0.2 && f.sim.terrain.heightAt(x, z) < p.height) {
+        this.particles.spray(x, p.height, z, WIND_DIR.x * w.wind, WIND_DIR.z * w.wind, w.foam * Math.min(1, (p.squeeze - 0.2) * 7));
+      }
+    }
+  }
+  private readonly probe = wavePoint();
+
   private shadowMatrix(f: FrameInput): Float32Array {
     // Cover the area in front of the camera, snapped to whole texels so shadows do not crawl.
     const half = 75, v = f.view;
@@ -257,11 +279,13 @@ export class Renderer {
     const gl = this.gl, v = f.view, sim = f.sim, w = sim.drawWeather, waves = sim.drawWaves;
     const shadowMat = this.shadowMatrix(f);
     this.placeObjects(f);
+    const flash = w.flash * f.flashScale, strike = sim.weather.strike, glow = flash * 0.9 / f.light.exposure;
     const common: Uniforms = {
       uViewProj: v.viewProj, uInvViewProj: v.invViewProj, uCamPos: v3(v.pos),
       uResolution: [this.width, this.height], uClip: [v.near, v.far], uTime: sim.drawTime,
       uLightDir: v3(f.light.lightDir), uLightColor: v3(f.light.lightColor),
-      uEnvMap: this.env.color!, uHaze: this.sky.hazeTex, uFog: w.fog, uWet: w.wet, uRain: w.rain, uWindDir: [WIND_DIR.x, WIND_DIR.z], uWind: w.wind, uFlash: [0, 0, 0],
+      uEnvMap: this.env.color!, uHaze: this.sky.hazeTex, uFog: w.fog, uWet: w.wet, uRain: w.rain, uWindDir: [WIND_DIR.x, WIND_DIR.z], uWind: w.wind, uFlash: [0.62 * glow, 0.74 * glow, glow],
+      uStrike: strike ? [strike.x, 500, strike.z, glow * 1.6] : [0, 1, 0, 0],
       uSway: w.sway, uHeight: this.heightTex, uTerrainSize: this.terrain.size, uLampPos: [...this.lamp, Math.max(f.light.night, w.cloudDark * 0.8) * 3.2], uNoise: this.noiseTex,
       uShadowMap: this.shadow.depth!, uShadowMat: shadowMat, uWaterLine: 0.12 + 0.75 * w.storm,
     };
@@ -272,6 +296,7 @@ export class Renderer {
     const splashes = sim.takeSplashes();
     this.foam.update(f.dt, { x: v.pos.x + v.forward.x * 30, z: v.pos.z + v.forward.z * 30 }, sim.floaters.values(), splashes);
     splashes.forEach((s) => this.particles.splash(s));
+    this.crestSpray(f);
     this.particles.update(f.dt, WIND_DIR.x * w.wind * 0.6, WIND_DIR.z * w.wind * 0.6, (x, z) => waves.heightAt(x, z));
 
     this.sky.update(common, f.light, w);
@@ -322,6 +347,8 @@ export class Renderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
+    this.storm.drawRain(w, this.q.rain, common);
+    this.storm.drawBolt(strike, flash / f.light.exposure, common);
     this.particles.draw(common, { uSceneDepth: this.scene.depth! });
     gl.depthMask(true);
     gl.disable(gl.BLEND);

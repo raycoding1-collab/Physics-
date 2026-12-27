@@ -31,6 +31,11 @@ vec3 shade(vec3 albedo, float rough, float f0, vec3 n, vec3 pos, float shadow) {
   vec3 v = normalize(uCamPos - pos);
   // Water fills the pores: darker and shinier.
   float wet = uWet * sat(n.y * 0.6 + 0.55);
+  if (wet > 0.0) {
+    // Drops landing on wet, upward-facing surfaces.
+    vec2 r = rainRings(pos.xz * 1.7, uRain, length(uCamPos - pos)) * smoothstep(0.8, 0.97, n.y) * uWet * 0.35;
+    n = normalize(n - vec3(r.x, 0.0, r.y));
+  }
   albedo *= mix(1.0, 0.55, wet * smoothstep(0.1, 0.7, rough));
   rough = mix(rough, 0.16, wet * 0.8);
   f0 = max(f0, 0.022 * wet);
