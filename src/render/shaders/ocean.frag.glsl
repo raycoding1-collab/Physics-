@@ -11,6 +11,8 @@ uniform mat4 uView;
 uniform float uDrift;
 uniform float uStorm;
 uniform float uFoamAmount;
+uniform sampler2D uFoamMap;      // foam and ripples left by objects
+uniform vec3 uFoamArea;          // centre x, z, size
 out vec4 oColor;
 
 // Unit-strength ripple slopes and their variance for one layer, turned to face downwind.
@@ -37,7 +39,7 @@ vec4 screenReflection(vec3 pos, vec3 dir, float dither) {
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
     float z = textureLod(uSceneDepth, uv, 0.0).r;
     float gap = c.w - linearDepth(z);
-    if (gap > 0.0 && gap < 0.5 + dt * 1.6 && z < 1.0 && worldFromDepth(uv, z).y > 0.0) {
+    if (gap > 0.0 && gap < 0.5 + dt * 1.6 && z < 1.0 && worldFromDepth(uv, z).y > pos.y - 0.05) {
       // Refine between the last two steps.
       float a = t - dt, b = t;
       for (int k = 0; k < 4; k++) {
@@ -75,6 +77,16 @@ void main() {
   vec4 r1 = rippleLayer(vRest, 23.0, 1.7, 0.35), r2 = rippleLayer(vRest, 8.3, 1.0, -0.3), r3 = rippleLayer(vRest, 2.9, 0.6, 0.1), r4 = rippleLayer(vRest, 1.07, 0.35, -0.6);
   vec2 slope = (r1.xy * 0.5 + r2.xy * 0.5 + r3.xy * 0.55 + r4.xy * 0.45) * sqrt(mss * 0.5);
   float lost = (r1.z * 0.25 + r2.z * 0.25 + r3.z * 0.3 + r4.z * 0.2) * mss * 0.5 + wave.lost;
+
+  // Foam and rings around objects.
+  vec2 muv = (vRest - uFoamArea.xy) / uFoamArea.z + 0.5, mpx = 1.0 / vec2(textureSize(uFoamMap, 0));
+  vec4 local = vec4(0.0);
+  if (all(greaterThan(muv, vec2(0.0))) && all(lessThan(muv, vec2(1.0)))) {
+    local = texture(uFoamMap, muv);
+    vec2 rs = vec2(texture(uFoamMap, muv + vec2(mpx.x, 0.0)).g - texture(uFoamMap, muv - vec2(mpx.x, 0.0)).g,
+      texture(uFoamMap, muv + vec2(0.0, mpx.y)).g - texture(uFoamMap, muv - vec2(0.0, mpx.y)).g) / (2.0 * mpx * uFoamArea.z);
+    slope += clamp(rs, -0.6, 0.6);
+  }
 
   vec3 n = wave.normal;
   n = normalize(n + vec3(-slope.x, 0.0, -slope.y) * n.y);
@@ -148,6 +160,14 @@ void main() {
   float vis = 0.25 / (mix(ndl, 1.0, sigma * 0.5) * mix(ndv, 1.0, sigma * 0.5) + 0.02);
   color += uLightColor * shadow * min(d * fh * vis * ndl, 60.0);
 
+  // The boat's lamp on the water.
+  vec3 ll = uLampPos.xyz - vPos;
+  float ld2 = dot(ll, ll);
+  vec3 lh = normalize(normalize(ll) + v);
+  float lndh = max(dot(n, lh), 0.0), la2 = max(alpha2, 0.004);
+  float ls = la2 / (PI * pow(lndh * lndh * (la2 - 1.0) + 1.0, 2.0)) * (0.02 + 0.98 * pow(1.0 - max(dot(lh, v), 0.0), 5.0));
+  color += vec3(1.0, 0.62, 0.28) * uLampPos.w * min(ls * 0.6, 8.0) / (ld2 * 0.12 + 1.0) * 0.5;
+
   // --- Foam ---
   vec2 fuv = vRest + slope * 0.4;
   float lace = texture(uNoise, fuv * 0.13).a * 0.6 + texture(uNoise, fuv * 0.047 + 0.3).a * 0.4;
@@ -164,11 +184,11 @@ void main() {
   float shore = max(edge * 0.9, shoreZone * (0.18 + 0.62 * pow(band, 3.0)));
   // A thin line where anything pokes through the surface.
   float touch = (1.0 - smoothstep(0.0, 0.35, thick)) * 0.65 * step(0.6, column);
-  float amount = sat(max(max(crest, shore), max(streak, touch)));
+  float amount = sat(max(max(crest, shore), max(streak, touch)) + local.r * 0.85);
   float foam = smoothstep(1.0 - amount, 1.35 - amount * 0.75, lace * 0.75 + fine * 0.45) * smoothstep(0.0, 0.08, amount);
   foam = mix(foam, amount * 0.55, smoothstep(0.15, 1.2, spacing));   // average it out far away
   vec3 fn = normalize(n + vec3(0.0, 0.6, 0.0));
-  vec3 foamLight = uLightColor * shadow * (sat(dot(fn, uLightDir)) * 0.85 + 0.1) / PI + ambientAt(fn) + uFlash;
+  vec3 foamLight = uLightColor * shadow * (sat(dot(fn, uLightDir)) * 0.85 + 0.1) / PI + ambientAt(fn) + uFlash + lampLight(vPos, fn);
   color = mix(color, vec3(0.86, 0.9, 0.92) * foamLight, foam * 0.92);
 
   // Fade in at the very edge so the sea does not cut into the beach.

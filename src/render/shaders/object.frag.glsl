@@ -7,7 +7,6 @@ in vec3 vLocal;
 in vec3 vLocalN;
 flat in vec3 vInfo;
 flat in vec3 vScale;
-uniform float uLamp;     // boat lamp brightness
 out vec4 oColor;
 
 // Keep ids in step with MAT in mesh.ts.
@@ -90,9 +89,9 @@ void main() {
     rough = 0.65;
   } else if (m == GLASS) {
     albedo = vec3(0.02, 0.03, 0.035); rough = 0.06; f0 = 0.06;
-    emit = vec3(1.0, 0.55, 0.2) * uLamp * 0.35;
+    emit = vec3(1.0, 0.55, 0.2) * uLampPos.w * 0.12;
   } else if (m == LAMP) {
-    emit = vec3(1.0, 0.72, 0.38) * (0.02 + uLamp * 6.0);
+    emit = vec3(1.0, 0.72, 0.38) * (0.03 + uLampPos.w * 3.0);
   } else {
     rough = 0.38;
   }

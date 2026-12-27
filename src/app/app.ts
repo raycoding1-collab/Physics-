@@ -20,6 +20,7 @@ export class App {
   private stats: Stats;
   private quality: QualityName = 'high';
   private last = 0;
+  private frameTime = 0;
 
   constructor(private canvas: HTMLCanvasElement, ui: HTMLElement) {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
@@ -69,12 +70,14 @@ export class App {
   }
 
   update(dt: number): void {
+    this.frameTime += dt;
     if (this.state.cycle) {
       this.state.hour = (this.state.hour + (dt * 24) / DAY_SECONDS) % 24;
       this.panel.sync();
     }
     this.sim.weather.target = this.state.storm;
     this.sim.advance(dt);
+    this.camera.track(this.sim.boat.p, dt);
     this.camera.update(dt, (x, z) => Math.max(this.sim.terrain.heightAt(x, z), this.sim.drawWaves.heightAt(x, z)) + 0.7);
   }
 
@@ -93,9 +96,9 @@ export class App {
     }
     const weather = this.sim.drawWeather;
     this.renderer.render({
-      view: this.camera.view(this.renderer.width / this.renderer.height), time: this.sim.drawTime, waves: this.sim.drawWaves, weather,
-      props: this.sim.props, alpha: this.sim.alpha,
+      view: this.camera.view(this.renderer.width / this.renderer.height), dt: this.frameTime, sim: this.sim,
       light: daylight(this.state.hour, weather.sunDim, weather.cloudDark),
     });
+    this.frameTime = 0;
   }
 }

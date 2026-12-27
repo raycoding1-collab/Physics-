@@ -28,10 +28,10 @@ const shoot = async (item) => {
     const o = window.ocean;
     if (cam) {
       const [x, y, z, yaw, pitch, dist] = cam.split(',').map(Number);
-      Object.assign(o.camera, { yaw, pitch, dist }); o.camera.target = { x, y, z }; o.camera.snap();
+      Object.assign(o.camera, { yaw, pitch, dist, follow: false }); o.camera.target = { x, y, z }; o.camera.snap();
     }
-    if (js) new Function('o', js)(o);
     for (let s = 0; s < t; s += 0.05) o.update(0.05);
+    if (js) new Function('o', js)(o);
     o.settle?.();
     o.draw();
   }, { t: +(q.get('t') ?? 12), cam: q.get('cam'), js: q.get('js') });

@@ -1,6 +1,13 @@
 // Shared surface lighting: one directional light with shadows, plus light from the sky map.
 uniform sampler2DShadow uShadowMap;
 uniform mat4 uShadowMat;
+uniform vec4 uLampPos;       // boat lamp position, brightness
+
+vec3 lampLight(vec3 pos, vec3 n) {
+  vec3 l = uLampPos.xyz - pos;
+  float d2 = dot(l, l);
+  return vec3(1.0, 0.62, 0.28) * uLampPos.w * (0.25 + 0.75 * sat(dot(n, l) / sqrt(d2 + 0.01))) / (d2 + 2.5);
+}
 
 float shadowAt(vec3 pos, vec3 n) {
   vec3 p = (uShadowMat * vec4(pos + n * 0.12, 1.0)).xyz * 0.5 + 0.5;
@@ -38,5 +45,5 @@ vec3 shade(vec3 albedo, float rough, float f0, vec3 n, vec3 pos, float shadow) {
   float fv = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - ndv, 5.0);
   vec3 r = reflect(-v, n);
   vec3 spec = envSample(r, rough * 6.0) * smoothstep(-0.4, 0.2, r.y);
-  return direct + albedo * ambientAt(n) + spec * fv + albedo * uFlash * (0.35 + 0.65 * sat(n.y));
+  return direct + albedo * ambientAt(n) + spec * fv + albedo * (uFlash * (0.35 + 0.65 * sat(n.y)) + lampLight(pos, n));
 }

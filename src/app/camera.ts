@@ -14,9 +14,12 @@ const NEAR = 0.2, FAR = 60000;
 /** Orbit and free-fly camera. Input sets targets; the camera eases towards them. */
 export class Camera {
   mode: CameraMode = 'orbit';
-  target: Vec3 = { x: 27, y: 1.6, z: 80 };
-  yaw = 0.3; pitch = 0.13; dist = 21;
+  target: Vec3 = { x: 22.5, y: 1.3, z: 84 };
+  yaw = 0.22; pitch = 0.15; dist = 16;
   pos: Vec3 = { x: 0, y: 0, z: 0 };
+  /** Orbit centre drifts along with the boat until the user moves it. */
+  follow = true;
+  private anchor: Vec3 | null = null;
   /** Held movement keys, -1..1 per axis: strafe, rise, forward. */
   move = { x: 0, y: 0, z: 0, fast: false };
 
@@ -70,6 +73,7 @@ export class Camera {
     const s = (this.mode === 'orbit' ? this.dist : 20) * 0.0016;
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
     const mx = -dx * s, mz = -dy * s;
+    this.follow = false;
     const p = this.mode === 'orbit' ? this.target : this.flyPos;
     p.x += mx * cy + mz * sy;
     p.z += -mx * sy + mz * cy;
@@ -84,6 +88,19 @@ export class Camera {
     else {
       const d = this.dir(), k = -Math.log(factor) * 25;
       this.flyPos.x += d.x * k; this.flyPos.y += d.y * k; this.flyPos.z += d.z * k;
+    }
+  }
+
+  /** Moves the orbit centre with something that drifts, smoothly enough not to cause seasickness. */
+  track(p: Vec3, dt: number): void {
+    if (!this.follow || this.mode !== 'orbit') { this.anchor = null; return; }
+    if (this.move.x || this.move.z) this.follow = false;
+    if (!this.anchor) { this.anchor = { ...p }; return; }
+    const k = 1 - Math.exp(-dt * 0.9);
+    for (const c of ['x', 'y', 'z'] as const) {
+      const d = (p[c] - this.anchor[c]) * k * (c === 'y' ? 0.5 : 1);
+      this.anchor[c] += d;
+      this.target[c] += d;
     }
   }
 

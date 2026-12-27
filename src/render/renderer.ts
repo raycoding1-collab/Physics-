@@ -1,13 +1,16 @@
 import type { CameraView } from '../app/camera';
 import type { Daylight } from '../sim/daylight';
 import type { Vec3 } from '../sim/math';
-import type { WeatherState } from '../sim/weather';
-import { NUM_WAVES, SHOAL_DEPTH, SHOAL_MIN, significantHeight, WIND_DIR, type WaveField } from '../sim/waves';
-import type { ObjectKind, Prop } from '../sim/objects';
+import type { Body } from '../sim/physics/body';
+import { NUM_WAVES, SHOAL_DEPTH, SHOAL_MIN, significantHeight, WIND_DIR } from '../sim/waves';
+import type { Simulation } from '../sim/simulation';
 import type { Scenery } from '../sim/scenery';
 import type { Heightfield } from '../sim/terrain';
 import { hdrTexture, makeTexture, Program, shaderSource, Target, type Defines, type GL, type Tex, type Uniforms } from './gl';
 import { lookAt, multiply, ortho } from './mat4';
+import { buildBoat, buildBuoy, LAMP } from './boat';
+import { FoamMap, FOAM_SIZE } from './foam';
+import { Particles } from './particles';
 import { Batch, buildPalms, buildRocks, buildUnit, MAT, MeshBuilder, type Mesh } from './mesh';
 import { OceanMesh } from './oceanMesh';
 import type { Quality } from './quality';
@@ -18,13 +21,10 @@ export const WAVE_DEFINES = { NUM_WAVES, SHOAL_MIN, SHOAL_DEPTH: `${SHOAL_DEPTH}
 /** What the app hands over each frame. */
 export interface FrameInput {
   view: CameraView;
-  time: number;
   light: Daylight;
-  waves: WaveField;
-  weather: WeatherState;
-  props: readonly Prop[];
-  /** 0..1 between the last two physics steps. */
-  alpha: number;
+  /** Real seconds since the last frame, for effects that only live on screen. */
+  dt: number;
+  sim: Simulation;
 }
 
 const v3 = (v: Vec3) => [v.x, v.y, v.z];
@@ -51,7 +51,10 @@ export class Renderer {
   private readonly heightTex: Tex;
   private readonly noiseTex: Tex;
   private readonly scenery: Mesh;
-  private readonly batches: Record<ObjectKind, Batch>;
+  private readonly batches: Record<'crate' | 'plank' | 'ball' | 'steel' | 'boat' | 'buoy' | 'rope', Batch>;
+  private readonly foam: FoamMap;
+  private readonly particles: Particles;
+  private lamp: [number, number, number] = [0, 0, 0];
   private scene!: Target;
   private ldr!: Target;
   private bloom: Target[] = [];
@@ -80,7 +83,13 @@ export class Renderer {
     buildRocks(b, scenery.rocks);
     this.scenery = b.build(gl);
     const unit = (mat: number, sphere: boolean) => { const m = new MeshBuilder(); buildUnit(m, mat, sphere); return new Batch(m.build(gl)); };
-    this.batches = { crate: unit(MAT.crate, false), plank: unit(MAT.plank, false), ball: unit(MAT.ball, true), steel: unit(MAT.steel, true) };
+    const shape = (build: (m: MeshBuilder) => void) => { const m = new MeshBuilder(); build(m); return new Batch(m.build(gl)); };
+    this.batches = { crate: unit(MAT.crate, false), plank: unit(MAT.plank, false), ball: unit(MAT.ball, true), steel: unit(MAT.steel, true),
+      boat: shape(buildBoat), buoy: shape(buildBuoy),
+      rope: shape((m) => { m.mat = MAT.paint; m.color = [0.3, 0.24, 0.15]; m.tube([0, 0, -1], [0, 0, 1], 1, 1, 6); }),
+    };
+    this.foam = new FoamMap(gl, (p, ...u) => this.fullscreen(p, ...u), quality.foamMap);
+    this.particles = new Particles(gl);
     this.noiseTex = this.bakeTile('noise2d', { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE });
     this.ripplesTex = this.bakeTile('ripples', { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT });
     for (const t of [this.ripplesTex, this.noiseTex]) this.sharpen(t);
@@ -146,6 +155,7 @@ export class Renderer {
       this.ocean = new OceanMesh(gl, q.oceanSegments);
     }
     if (this.q) this.sky.setQuality(q);
+    this.foam.setResolution(q.foamMap);
     this.q = q;
     this.env?.dispose();
     this.shadow?.dispose();
@@ -197,14 +207,39 @@ export class Renderer {
   private placeObjects(f: FrameInput): void {
     const all = Object.values(this.batches);
     all.forEach((b) => b.begin());
-    const t = f.alpha, p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }, s = { x: 0, y: 0, z: 0 };
-    for (const o of f.props) {
+    const sim = f.sim, t = sim.alpha, p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 }, s = { x: 0, y: 0, z: 0 };
+    for (const o of sim.props) {
       blendPose(o, t, p, q);
       const h = o.shape.half, k = Math.max(o.life, 0.001);
       s.x = h.x * k; s.y = h.y * k; s.z = h.z * k;
       this.batches[o.kind].add(p, q, s, o.wet, o.seed);
     }
+    const one = { x: 1, y: 1, z: 1 }, end = (b: Body, l: Vec3) => {
+      blendPose(b, t, p, q);
+      // q * l
+      const ax = q.y * l.z - q.z * l.y + q.w * l.x, ay = q.z * l.x - q.x * l.z + q.w * l.y, az = q.x * l.y - q.y * l.x + q.w * l.z;
+      return { x: p.x + l.x + 2 * (q.y * az - q.z * ay), y: p.y + l.y + 2 * (q.z * ax - q.x * az), z: p.z + l.z + 2 * (q.x * ay - q.y * ax) };
+    };
+    const r = sim.rope, a = end(sim.boat, r.la), l = end(sim.boat, LAMP);
+    this.lamp = [l.x, l.y, l.z];
+    this.batches.boat.add(p, q, one, 0, 0);
+    const c = end(sim.buoy, r.lb);
+    this.batches.buoy.add(p, q, one, 0.6, 0);
+    this.placeRope(a, c, r.length);
     all.forEach((b) => b.upload());
+  }
+
+  /** A hanging rope as a chain of short straight pieces. */
+  private placeRope(a: Vec3, b: Vec3, length: number): void {
+    const n = 14, d = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z), sag = Math.sqrt(Math.max(0, length * length - d * d) * 0.375) * 0.8 + 0.05;
+    const at = (t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t - 4 * sag * t * (1 - t), z: a.z + (b.z - a.z) * t });
+    for (let i = 0; i < n; i++) {
+      const p = at(i / n), q = at((i + 1) / n), dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z, l = Math.hypot(dx, dy, dz) || 1e-6;
+      // Rotation from +z to the piece's direction.
+      const w = 1 + dz / l, k = 1 / Math.sqrt((dy * dy + dx * dx) / (l * l) + w * w + 1e-9);
+      this.batches.rope.add({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, z: (p.z + q.z) / 2 },
+        { x: (-dy / l) * k, y: (dx / l) * k, z: 0, w: w * k }, { x: 0.022, y: 0.022, z: l / 2 + 0.008 }, 0.5, 0);
+    }
   }
 
   private drawObjects(): void {
@@ -219,20 +254,25 @@ export class Renderer {
   }
 
   render(f: FrameInput): void {
-    const gl = this.gl, v = f.view, w = f.weather;
+    const gl = this.gl, v = f.view, sim = f.sim, w = sim.drawWeather, waves = sim.drawWaves;
     const shadowMat = this.shadowMatrix(f);
     this.placeObjects(f);
     const common: Uniforms = {
       uViewProj: v.viewProj, uInvViewProj: v.invViewProj, uCamPos: v3(v.pos),
-      uResolution: [this.width, this.height], uClip: [v.near, v.far], uTime: f.time,
+      uResolution: [this.width, this.height], uClip: [v.near, v.far], uTime: sim.drawTime,
       uLightDir: v3(f.light.lightDir), uLightColor: v3(f.light.lightColor),
       uEnvMap: this.env.color!, uHaze: this.sky.hazeTex, uFog: w.fog, uWet: w.wet, uRain: w.rain, uWindDir: [WIND_DIR.x, WIND_DIR.z], uWind: w.wind, uFlash: [0, 0, 0],
-      uSway: w.sway, uHeight: this.heightTex, uTerrainSize: this.terrain.size, uLamp: 0, uNoise: this.noiseTex,
+      uSway: w.sway, uHeight: this.heightTex, uTerrainSize: this.terrain.size, uLampPos: [...this.lamp, Math.max(f.light.night, w.cloudDark * 0.8) * 3.2], uNoise: this.noiseTex,
       uShadowMap: this.shadow.depth!, uShadowMat: shadowMat, uWaterLine: 0.12 + 0.75 * w.storm,
     };
 
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
+
+    const splashes = sim.takeSplashes();
+    this.foam.update(f.dt, { x: v.pos.x + v.forward.x * 30, z: v.pos.z + v.forward.z * 30 }, sim.floaters.values(), splashes);
+    splashes.forEach((s) => this.particles.splash(s));
+    this.particles.update(f.dt, WIND_DIR.x * w.wind * 0.6, WIND_DIR.z * w.wind * 0.6, (x, z) => waves.heightAt(x, z));
 
     this.sky.update(common, f.light, w);
 
@@ -273,11 +313,18 @@ export class Renderer {
     this.water.bind();
     const ocean = this.program(`ocean${this.q.ssrSteps}`, 'ocean', 'ocean', { ...WAVE_DEFINES, SSR_STEPS: this.q.ssrSteps });
     ocean.use(common, {
-      uWaveA: f.waves.uniformsA, uWaveB: f.waves.uniformsB, uSegments: this.ocean.segments, uRings: this.ocean.rings,
+      uWaveA: waves.uniformsA, uWaveB: waves.uniformsB, uFoamMap: this.foam.texture, uFoamArea: [...this.foam.center, FOAM_SIZE], uSegments: this.ocean.segments, uRings: this.ocean.rings,
       uSceneColor: this.scene.color!, uSceneDepth: this.scene.depth!, uRipples: this.ripplesTex, uView: v.view,
       uDrift: w.drift, uStorm: w.storm, uFoamAmount: w.foam,
     });
     this.ocean.draw(v, significantHeight(w.storm) * 1.5);
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    this.particles.draw(common, { uSceneDepth: this.scene.depth! });
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
 
     this.post(this.water.color!, f);
   }
@@ -301,7 +348,7 @@ export class Renderer {
     }
     gl.disable(gl.BLEND);
     this.ldr.bind();
-    this.fullscreen(this.program('post'), { uScene: image, uBloom: this.bloom[0]!.color!, uExposure: f.light.exposure, uBloomAmount: 0.07, uTime: f.time });
+    this.fullscreen(this.program('post'), { uScene: image, uBloom: this.bloom[0]!.color!, uExposure: f.light.exposure, uBloomAmount: 0.07, uTime: f.sim.drawTime });
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
     this.fullscreen(this.program('fxaa'), { uImage: this.ldr.color! });
