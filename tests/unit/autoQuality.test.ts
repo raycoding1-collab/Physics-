@@ -54,3 +54,9 @@ test('a hidden tab is ignored', () => {
   for (let i = 0; i < 50; i++) expect(a.frame(5000, null)).toBe(false);
   expect(a.level).toBe(TOP);
 });
+
+test('even a hopelessly slow machine gets the cheapest level', () => {
+  const a = new AutoQuality(60, 5);
+  run(a, (l) => 300 + 60 * l, 40);
+  expect(a.level).toBe(0);
+});

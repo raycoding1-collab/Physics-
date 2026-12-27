@@ -22,6 +22,7 @@ export class AutoQuality {
   private budget: number;
   private skip = 2000;
   private time = 0; private frames = 0; private gpu = 0; private gpuFrames = 0;
+  private last = 0;
   private slow = 0;
   private good = 0;
   private wait = FIRST_WAIT;
@@ -39,8 +40,10 @@ export class AutoQuality {
 
   /** Feed one frame. `gpuMs` is null where the browser cannot measure it. Returns true when the level changed. */
   frame(ms: number, gpuMs: number | null): boolean {
-    // A long gap is a hidden tab or a hiccup, not a slow scene.
-    if (ms > 400) { this.clear(); return false; }
+    // One long gap is a hidden tab or a hiccup. Several in a row are a slow scene.
+    const alone = this.last <= 250;
+    this.last = ms;
+    if (ms > 2500 || (ms > 400 && alone)) { this.clear(); return false; }
     this.sinceRaise += ms;
     if (this.skip > 0) { this.skip -= ms; return false; }
     this.time += ms; this.frames++;
