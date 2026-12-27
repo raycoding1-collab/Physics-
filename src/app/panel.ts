@@ -3,6 +3,7 @@ import type { CameraMode } from './camera';
 export interface PanelState {
   storm: number;
   hour: number;
+  cycle: boolean;
   camera: CameraMode;
 }
 
@@ -22,6 +23,7 @@ export class Panel {
     parent.append(this.root);
     this.slider('storm', 'Storm', 0, 1, 0.001, () => stormName(state.storm), 'storm');
     this.slider('hour', 'Time of day', 0, 24, 0.01, () => clock(state.hour));
+    this.check('cycle', 'Run day and night');
     this.choice('camera', 'Camera', [['orbit', 'Orbit'], ['fly', 'Fly']]);
     this.sync();
   }
@@ -47,6 +49,17 @@ export class Panel {
       if (document.activeElement !== input || +input.value !== this.state[key]) input.value = String(this.state[key]);
       if (out.textContent !== t) { out.textContent = t; input.setAttribute('aria-valuetext', t); }
     });
+  }
+
+  /** Checkbox added to the previous row. */
+  private check(key: 'cycle', name: string): void {
+    const label = document.createElement('label');
+    label.className = 'check';
+    label.innerHTML = `<input type="checkbox" id="c-${key}">${name}`;
+    const input = label.querySelector('input')!;
+    input.addEventListener('change', () => { this.state[key] = input.checked; this.onChange(); });
+    this.syncs.push(() => { input.checked = this.state[key]; });
+    this.root.lastElementChild!.append(label);
   }
 
   private choice<K extends 'camera'>(key: K, name: string, options: [PanelState[K], string][]): void {

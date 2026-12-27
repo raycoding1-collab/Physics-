@@ -19,7 +19,7 @@ float shoal(vec2 rest) {
 }
 
 // Waves too short for the mesh or pixel spacing fade out. Spacing 0 keeps them all.
-float waveKeep(float k, float spacing) { return 1.0 - smoothstep(0.9, 2.2, k * spacing); }
+float waveKeep(float k, float spacing) { return 1.0 - smoothstep(0.7, 1.7, k * spacing); }
 
 vec3 waveOffset(vec2 rest, float spacing) {
   vec3 d = vec3(0.0);

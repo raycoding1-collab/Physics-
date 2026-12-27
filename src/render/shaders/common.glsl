@@ -9,6 +9,7 @@ uniform float uTime;
 uniform vec3 uLightDir;      // towards the sun or moon
 uniform vec3 uLightColor;
 uniform sampler2D uEnvMap;   // sky and clouds, upper hemisphere, mipmapped
+uniform sampler2D uHaze;      // mist colour by compass direction
 uniform float uFog;          // extinction per metre
 uniform float uWet;          // 0 dry, 1 soaked
 uniform float uRain;
@@ -49,10 +50,7 @@ vec3 domeDir(vec2 uv) {
 }
 vec3 envSample(vec3 d, float lod) { return textureLod(uEnvMap, domeUv(d), lod).rgb; }
 
-vec3 fogColor(vec3 dir) {
-  vec3 d = normalize(vec3(dir.x, 0.0, dir.z) + vec3(1e-5, 0.035, 0.0));
-  return envSample(d, 3.5);
-}
+vec3 fogColor(vec3 dir) { return textureLod(uHaze, vec2(atan(dir.z, dir.x) / (2.0 * PI) + 0.5, 0.5), 0.0).rgb; }
 vec3 applyFog(vec3 c, vec3 pos) {
   vec3 v = pos - uCamPos;
   float d = length(v);

@@ -1,4 +1,5 @@
 import type { CameraView } from '../app/camera';
+import type { Daylight } from '../sim/daylight';
 import type { Vec3 } from '../sim/math';
 import type { WeatherState } from '../sim/weather';
 import { NUM_WAVES, SHOAL_DEPTH, SHOAL_MIN, significantHeight, WIND_DIR, type WaveField } from '../sim/waves';
@@ -9,6 +10,7 @@ import { lookAt, multiply, ortho } from './mat4';
 import { buildPalms, buildRocks, MeshBuilder, type Mesh } from './mesh';
 import { OceanMesh } from './oceanMesh';
 import type { Quality } from './quality';
+import { Sky } from './sky';
 
 export const WAVE_DEFINES = { NUM_WAVES, SHOAL_MIN, SHOAL_DEPTH: `${SHOAL_DEPTH}.0` };
 
@@ -16,9 +18,7 @@ export const WAVE_DEFINES = { NUM_WAVES, SHOAL_MIN, SHOAL_DEPTH: `${SHOAL_DEPTH}
 export interface FrameInput {
   view: CameraView;
   time: number;
-  lightDir: Vec3;
-  lightColor: Vec3;
-  exposure: number;
+  light: Daylight;
   waves: WaveField;
   weather: WeatherState;
 }
@@ -39,6 +39,7 @@ export class Renderer {
   private water!: Target;
   private ocean!: OceanMesh;
   private readonly ripplesTex: Tex;
+  readonly sky: Sky;
   private env!: Target;
   private shadow!: Target;
   private q!: Quality;
@@ -62,6 +63,7 @@ export class Renderer {
     this.noiseTex = this.bakeTile('noise2d', { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE });
     this.ripplesTex = this.bakeTile('ripples', { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT });
     for (const t of [this.ripplesTex, this.noiseTex]) this.sharpen(t);
+    this.sky = new Sky(gl, (p, ...u) => this.fullscreen(p, ...u), quality);
     this.setQuality(quality);
   }
 
@@ -122,6 +124,7 @@ export class Renderer {
       this.ocean?.dispose();
       this.ocean = new OceanMesh(gl, q.oceanSegments);
     }
+    if (this.q) this.sky.setQuality(q);
     this.q = q;
     this.env?.dispose();
     this.shadow?.dispose();
@@ -156,7 +159,7 @@ export class Renderer {
     const half = 75, v = f.view;
     const ahead = Math.min(45, 10 + Math.max(v.pos.y, 0));
     const c = { x: v.pos.x + v.forward.x * ahead, y: 2, z: v.pos.z + v.forward.z * ahead };
-    const l = f.lightDir;
+    const l = f.light.lightDir;
     const up = Math.abs(l.y) > 0.99 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
     const basis = lookAt(l, { x: 0, y: 0, z: 0 }, up);
     const lx = basis[0]! * c.x + basis[4]! * c.y + basis[8]! * c.z;
@@ -181,8 +184,8 @@ export class Renderer {
     const common: Uniforms = {
       uViewProj: v.viewProj, uInvViewProj: v.invViewProj, uCamPos: v3(v.pos),
       uResolution: [this.width, this.height], uClip: [v.near, v.far], uTime: f.time,
-      uLightDir: v3(f.lightDir), uLightColor: v3(f.lightColor),
-      uEnvMap: this.env.color!, uFog: w.fog, uWet: w.wet, uRain: w.rain, uWindDir: [WIND_DIR.x, WIND_DIR.z], uWind: w.wind, uFlash: [0, 0, 0],
+      uLightDir: v3(f.light.lightDir), uLightColor: v3(f.light.lightColor),
+      uEnvMap: this.env.color!, uHaze: this.sky.hazeTex, uFog: w.fog, uWet: w.wet, uRain: w.rain, uWindDir: [WIND_DIR.x, WIND_DIR.z], uWind: w.wind, uFlash: [0, 0, 0],
       uSway: w.sway, uHeight: this.heightTex, uTerrainSize: this.terrain.size, uLamp: 0, uNoise: this.noiseTex,
       uShadowMap: this.shadow.depth!, uShadowMat: shadowMat, uWaterLine: 0.12 + 0.75 * w.storm,
     };
@@ -190,9 +193,11 @@ export class Renderer {
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
 
+    this.sky.update(common, f.light, w);
+
     // Sky map for reflections, ambient light and fog.
     this.env.bind();
-    this.fullscreen(this.program('env'), common);
+    this.fullscreen(this.program('env'), common, this.sky.uniforms);
     gl.bindTexture(gl.TEXTURE_2D, this.env.color!.id);
     gl.generateMipmap(gl.TEXTURE_2D);
 
@@ -217,7 +222,7 @@ export class Renderer {
     this.program('object', 'object').use(common, { uMat: v.viewProj });
     this.scenery.draw();
     gl.depthFunc(gl.LEQUAL);
-    this.fullscreen(this.program('background'), common);
+    this.fullscreen(this.program('background'), common, this.sky.uniforms);
     gl.depthFunc(gl.LESS);
 
     // Water, on a copy so it can read what lies behind it.
@@ -255,7 +260,7 @@ export class Renderer {
     }
     gl.disable(gl.BLEND);
     this.ldr.bind();
-    this.fullscreen(this.program('post'), { uScene: image, uBloom: this.bloom[0]!.color!, uExposure: f.exposure, uBloomAmount: 0.07, uTime: f.time });
+    this.fullscreen(this.program('post'), { uScene: image, uBloom: this.bloom[0]!.color!, uExposure: f.light.exposure, uBloomAmount: 0.07, uTime: f.time });
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
     this.fullscreen(this.program('fxaa'), { uImage: this.ldr.color! });

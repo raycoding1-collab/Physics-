@@ -1,15 +1,19 @@
 import { QUALITY, type QualityName } from '../render/quality';
 import { Renderer } from '../render/renderer';
-import { clamp, normalize3 } from '../sim/math';
+import { daylight } from '../sim/daylight';
+import { clamp } from '../sim/math';
 import { Simulation } from '../sim/simulation';
 import { Camera } from './camera';
 import { attachInput } from './input';
 import { Panel, type PanelState } from './panel';
 import { Stats } from './stats';
 
+/** Length of a day when the cycle runs. */
+const DAY_SECONDS = 240;
+
 export class App {
   readonly camera = new Camera();
-  readonly state: PanelState = { storm: 0, hour: 17.6, camera: 'orbit' };
+  readonly state: PanelState = { storm: 0, hour: 17.7, cycle: false, camera: 'orbit' };
   readonly sim: Simulation;
   readonly renderer: Renderer;
   readonly panel: Panel;
@@ -47,10 +51,17 @@ export class App {
   }
 
   update(dt: number): void {
+    if (this.state.cycle) {
+      this.state.hour = (this.state.hour + (dt * 24) / DAY_SECONDS) % 24;
+      this.panel.sync();
+    }
     this.sim.weather.target = this.state.storm;
     this.sim.advance(dt);
     this.camera.update(dt, (x, z) => Math.max(this.sim.terrain.heightAt(x, z), this.sim.drawWaves.heightAt(x, z)) + 0.7);
   }
+
+  /** Lets slowly refreshed parts of the picture catch up. Used for screenshots. */
+  settle(): void { this.renderer.sky.pending = 48; }
 
   draw(): void {
     const c = this.canvas;
@@ -62,11 +73,10 @@ export class App {
       c.width = w; c.height = h;
       this.renderer.resize(w, h);
     }
-    const a = ((this.state.hour - 6) / 12) * Math.PI;
-    const sun = normalize3({ x: Math.sin(a) * 0.35, y: Math.sin(a) * 0.94, z: Math.cos(a) });
+    const weather = this.sim.drawWeather;
     this.renderer.render({
-      view: this.camera.view(w / h), time: this.sim.drawTime, waves: this.sim.drawWaves, weather: this.sim.drawWeather,
-      lightDir: { ...sun, y: Math.max(sun.y, 0.03) }, lightColor: { x: 9, y: 5.4, z: 2.8 }, exposure: 0.8,
+      view: this.camera.view(this.renderer.width / this.renderer.height), time: this.sim.drawTime, waves: this.sim.drawWaves, weather,
+      light: daylight(this.state.hour, weather.sunDim, weather.cloudDark),
     });
   }
 }

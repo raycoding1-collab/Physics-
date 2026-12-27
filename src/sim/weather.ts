@@ -53,8 +53,8 @@ export class Weather {
     w.cloudDensity = lerp(0.8, 1.7, s);
     w.cloudDark = smoothstep(0.2, 1, s);
     w.rain = smoothstep(0.38, 0.95, s);
-    w.fog = 0.00022 + 0.0042 * Math.pow(s, 2.2);
-    w.sunDim = lerp(1, 0.02, smoothstep(0.12, 0.72, s));
+    w.fog = 0.00022 + 0.0028 * Math.pow(s, 2.2);
+    w.sunDim = 1 - smoothstep(0.1, 0.8, s);
     w.foam = smoothstep(0.25, 1, s);
   }
 
